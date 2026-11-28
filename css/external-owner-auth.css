@@ -1,0 +1,151 @@
+.owner-auth-card {
+  margin: 18px 0 22px;
+  padding: 18px;
+  border: 1px solid #d8e5dc;
+  border-radius: 18px;
+  background: #fbfdfb;
+  color: #173b28;
+}
+.owner-auth-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.owner-auth-kicker {
+  display: block;
+  color: #287447;
+  font-size: .7rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+  margin-bottom: 5px;
+}
+.owner-auth-heading h2 {
+  margin: 0;
+  font-size: 1.12rem;
+}
+.owner-auth-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 6px 10px;
+  background: #edf2ee;
+  color: #4a5b50;
+  font-size: .75rem;
+  font-weight: 800;
+}
+.owner-auth-badge.ready {
+  background: #e3f4e9;
+  color: #126437;
+}
+.owner-auth-intro,
+.owner-auth-footnote {
+  color: #526359;
+  line-height: 1.55;
+  font-size: .88rem;
+}
+.owner-auth-stack {
+  display: grid;
+  gap: 9px;
+  margin-top: 12px;
+}
+.owner-auth-stack label {
+  color: #294a36;
+  font-weight: 700;
+  font-size: .83rem;
+}
+.owner-auth-card input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cbd9cf;
+  border-radius: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  background: white;
+  color: #173b28;
+  font: inherit;
+}
+.owner-auth-card button {
+  border: 0;
+  border-radius: 10px;
+  padding: 11px 14px;
+  min-height: 43px;
+  background: #087a3e;
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+.owner-auth-card button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+.owner-auth-card .owner-auth-secondary {
+  background: #e9efeb;
+  color: #274d36;
+  margin-top: 4px;
+}
+.owner-auth-state {
+  margin: 10px 0 0;
+  color: #355642;
+  line-height: 1.5;
+}
+.owner-auth-note {
+  border-left: 3px solid #23804b;
+  padding: 8px 10px;
+  background: #eef8f1;
+  color: #245b39;
+  border-radius: 6px;
+  font-size: .84rem;
+}
+.owner-auth-mfa {
+  border-top: 1px solid #dce8df;
+  padding-top: 12px;
+  margin-top: 8px;
+}
+.owner-auth-totp-setup {
+  padding: 12px;
+  background: #f1f7f2;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.owner-auth-totp-setup p {
+  margin-top: 0;
+  font-size: .84rem;
+  line-height: 1.5;
+}
+.owner-auth-totp-setup img {
+  display: block;
+  width: min(220px, 100%);
+  height: auto;
+  margin: 10px auto;
+  background: white;
+  border-radius: 8px;
+}
+.owner-auth-secret {
+  display: block;
+  padding: 10px;
+  background: white;
+  border-radius: 8px;
+  color: #173b28;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.owner-auth-message {
+  min-height: 1.3em;
+  margin: 12px 0 0;
+  color: #295b3d;
+  font-size: .86rem;
+  line-height: 1.5;
+}
+.owner-auth-message.error {
+  color: #a42a2a;
+}
+.owner-auth-footnote {
+  margin-bottom: 0;
+  font-size: .76rem;
+}
+@media (max-width: 520px) {
+  .owner-auth-card { padding: 14px; }
+  .owner-auth-heading { display: grid; }
+}
