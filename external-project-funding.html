@@ -7,6 +7,7 @@
 <meta name="robots" content="noindex,nofollow">
 <title>ALBUKHR — External Project Funding Structure</title>
 <link rel="stylesheet" href="css/external-project-funding.css">
+<link rel="stylesheet" href="css/external-owner-auth.css">
 
 <!-- Core dependency order is intentional: Pi Auth validates the Supabase network context. -->
 <script src="https://sdk.minepi.com/pi-sdk.js" defer></script>
@@ -18,6 +19,7 @@
 <script src="js/core/albukhr-api-core.js" defer></script>
 <script src="js/core/external-project-api.js?v=20261119-owner-funding-gateway-1" defer></script>
 <script src="js/core/environment-switcher.js" defer></script>
+<script src="js/external-owner-auth.js?v=20261128-e4311" defer></script>
 </head>
 <body data-page="external-project-funding">
 <header class="topbar">
@@ -134,13 +136,13 @@
 
       <div class="actions">
         <button id="save" type="button">Save Draft</button>
-        <button id="submit" class="primary" type="button" disabled title="Owner step-up verification is not yet integrated">Submission Locked — Verification Pending</button>
+        <button id="submit" class="primary" type="button" disabled title="Owner identity binding and fresh TOTP verification are required">Submission Locked — Owner Verification Pending</button>
       </div>
-      <div class="note"><b>Submission security:</b> Draft saving is available. Funding submission remains locked until the required Owner step-up verification is implemented and tested.</div>
+      <div class="note"><b>Submission security:</b> Funding submission requires the verified Pi identity, linked Supabase Owner account, active TOTP factor and a fresh server-verified AAL2 step-up.</div>
       <div class="note"><b>Lifecycle boundary:</b> Funding approval does not activate the project, approve custody/escrow, establish liquidity, publish staking terms or open investment.</div>
     </div>
   </section>
 </main>
-<script src="js/external-project-funding.js?v=20261119-owner-funding-gateway-1" defer></script>
+<script src="js/external-project-funding.js?v=20261128-e4311" defer></script>
 </body>
 </html>
