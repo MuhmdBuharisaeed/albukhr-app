@@ -11,11 +11,13 @@
    - Preserve the existing window.AlbukhrPiAuth public API.
    - Prevent duplicate Pi SDK initialization and duplicate authentication.
    - Bound SDK, authentication, and trusted API waits with safe timeouts.
+   - Require Pi Browser before starting Pi-authenticated operations.
 
    Dependencies:
    - Pi SDK
    - js/core/environment-core.js
    - js/core/supabase-core.js (network cross-check only)
+   - js/core/pi-browser-access-guard.js (loaded on demand)
 ========================================================= */
 
 (function (window) {
@@ -28,6 +30,8 @@
 
   const MAINNET = "mainnet";
   const MAINNET_IDENTITY_API = "https://albukhr-api.onrender.com/api/identity";
+  const PI_BROWSER_GUARD_PATH = "/js/core/pi-browser-access-guard.js?v=20261204-pi-browser-gate-v1";
+  const PI_BROWSER_REQUIRED = "PI_BROWSER_REQUIRED";
 
   // These limits affect how long a caller waits. They do not cancel Pi SDK calls.
   const PI_INIT_TIMEOUT_MS = 15000;
@@ -40,6 +44,7 @@
   let accessToken = null;
   let authenticationPromise = null;
   let authenticationGeneration = 0;
+  let piBrowserGuardPromise = null;
 
   function dispatchAuthStage(stage, message) {
     try {
@@ -50,6 +55,74 @@
         }
       }));
     } catch (_) {}
+  }
+
+  function makePiBrowserRequiredError() {
+    const error = new Error(PI_BROWSER_REQUIRED);
+    error.code = PI_BROWSER_REQUIRED;
+    return error;
+  }
+
+  function isPiBrowserRequiredError(error) {
+    return Boolean(error && (error.code === PI_BROWSER_REQUIRED || error.message === PI_BROWSER_REQUIRED));
+  }
+
+  function loadPiBrowserGuard() {
+    if (window.AlbukhrPiBrowserGuard) return Promise.resolve(window.AlbukhrPiBrowserGuard);
+    if (piBrowserGuardPromise) return piBrowserGuardPromise;
+
+    piBrowserGuardPromise = new Promise(function (resolve) {
+      const existing = Array.from(document.scripts || []).find(function (script) {
+        return String(script.src || "").includes("/js/core/pi-browser-access-guard.js");
+      });
+
+      if (existing) {
+        if (window.AlbukhrPiBrowserGuard) return resolve(window.AlbukhrPiBrowserGuard);
+        existing.addEventListener("load", function () { resolve(window.AlbukhrPiBrowserGuard || null); }, { once: true });
+        existing.addEventListener("error", function () { resolve(null); }, { once: true });
+        return;
+      }
+
+      const script = document.createElement("script");
+      script.src = PI_BROWSER_GUARD_PATH;
+      script.async = true;
+      script.onload = function () { resolve(window.AlbukhrPiBrowserGuard || null); };
+      script.onerror = function () {
+        console.warn("ALBUKHR Pi Browser access guard could not be downloaded; using the built-in browser check.");
+        resolve(null);
+      };
+      (document.head || document.documentElement).appendChild(script);
+    }).then(function (guard) {
+      return guard;
+    });
+
+    return piBrowserGuardPromise;
+  }
+
+  function requirePiBrowser(guard) {
+    if (guard && typeof guard.requirePiBrowser === "function") {
+      return guard.requirePiBrowser();
+    }
+
+    // Fallback if the shared UI module cannot be loaded. Pi SDK presence is
+    // deliberately not used as a browser detector because the SDK bundle is
+    // downloadable in ordinary browsers as well.
+    const ua = String(window.navigator && window.navigator.userAgent || "");
+    if (/pi\s?-?browser|pibrowser/i.test(ua)) return true;
+
+    try {
+      window.dispatchEvent(new CustomEvent("albukhr:pi-browser-required"));
+    } catch (_) {}
+    try {
+      if (typeof window.alert === "function") {
+        window.alert(
+          "Pi Browser Required\n\n" +
+          "This ALBUKHR feature needs Pi authentication. Open this same link in Pi Browser to continue.\n\n" +
+          "Wannan aikin yana bukatar Pi Browser domin tabbatar da Pi identity."
+        );
+      }
+    } catch (_) {}
+    throw makePiBrowserRequiredError();
   }
 
   function withTimeout(promise, milliseconds, errorCode) {
@@ -157,11 +230,15 @@
     return Pi;
   }
 
-  function initPi() {
+  async function initPi() {
+    // Require a supported Pi Browser context before initializing or invoking Pi SDK.
+    const browserGuard = await loadPiBrowserGuard();
+    requirePiBrowser(browserGuard);
+
     // Mainnet code must never initialize the Testnet Pi Sandbox SDK.
     requireMainnet();
 
-    if (initialized) return Promise.resolve(true);
+    if (initialized) return true;
 
     const environment = getEnvironment();
     const Pi = requirePiSDK();
@@ -395,7 +472,7 @@
       return authenticatedUser;
     } catch (error) {
       if (generation === authenticationGeneration) {
-        if (piUser) await recordFailedLogin(piUser, error);
+        if (piUser && !isPiBrowserRequiredError(error)) await recordFailedLogin(piUser, error);
         authenticatedUser = null;
         accessToken = null;
         dispatchAuthStage("failed", "Mainnet Pi authentication did not complete.");
@@ -476,6 +553,10 @@
     } catch (error) {
       console.error("ALBUKHR authentication required.", error);
 
+      // A browser-context mismatch is not a missing ALBUKHR account. Keep the
+      // user on the current page so the shared Pi Browser notice stays visible.
+      if (isPiBrowserRequiredError(error)) return null;
+
       if (redirectUrl) {
         const currentPath = window.location.pathname;
         const targetPath = new URL(redirectUrl, window.location.href).pathname;
@@ -544,5 +625,13 @@
   });
 
   window.AlbukhrPiAuth = AlbukhrPiAuth;
+
+  // Load the shared browser-access layer early on every page that includes
+  // the Pi Auth Core. This lets it intercept protected links before the user
+  // navigates, while public pages remain readable and do not start Pi auth.
+  loadPiBrowserGuard().catch(function () {
+    // The authentication entry point retains a built-in User-Agent fallback.
+  });
+
   console.info("ALBUKHR Pi Auth Core loaded.");
 })(window);
