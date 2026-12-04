@@ -16,11 +16,13 @@
   "use strict";
 
   const AUTH_TIMEOUT_MS = 20000;
+  const WORKSPACE_REDIRECT_DELAY_MS = 900;
 
   let invitationToken = null;
   let currentPolicy = null;
   let invitation = null;
   let authenticatedUser = null;
+  let redirectTimer = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -52,13 +54,36 @@
   }
 
   async function apiPost(path, payload){
+    /*
+     * ALBUKHR API Core currently returns the gateway response's `data`
+     * property directly. For Contributor onboarding, that is the RPC
+     * payload containing invitation/policy or consent/activation fields.
+     * The fallback also accepts the outer envelope if API Core is updated
+     * later, without accidentally unwrapping an unrelated nested object.
+     */
     const response = await getApi().post(path, payload || {});
 
-    if (!response || response.success !== true) {
-      throw new Error(response?.message || response?.error || "ALBUKHR onboarding request failed.");
+    if (!response || typeof response !== "object") {
+      throw new Error("ALBUKHR onboarding request returned an invalid response.");
     }
 
-    return response;
+    if (response.success !== true) {
+      throw new Error(response.message || response.error || "ALBUKHR onboarding request failed.");
+    }
+
+    const payloadData = response.data;
+    const result = payloadData &&
+      typeof payloadData === "object" &&
+      !Array.isArray(payloadData) &&
+      Object.prototype.hasOwnProperty.call(payloadData, "success")
+        ? payloadData
+        : response;
+
+    if (result.success !== true) {
+      throw new Error(result.message || result.error || "ALBUKHR onboarding request failed.");
+    }
+
+    return result;
   }
 
   function withTimeout(promise, timeoutMs, message){
@@ -210,6 +235,14 @@
     }
   }
 
+  function openContributorWorkspace(){
+    const target = new URL("contributor.html", window.location.href);
+
+    // Replace the invitation URL so the one-time token is not left in history.
+    // Authentication and Contributor access are checked again by contributor.html.
+    window.location.replace(target.href);
+  }
+
   async function handleAccept(event){
     event.preventDefault();
     updateAcceptButton();
@@ -246,9 +279,18 @@
 
       show($("consentForm"), false);
       show($("successPanel"), true);
-      setStatus("");
+      setStatus("Contributor activation completed. Opening your Contributor Workspace…", "success");
 
       loadCommunityAccess(activation.community_resources);
+
+      // The existing onboarding consent and activation checks remain mandatory.
+      // After the server confirms activation, send the applicant to the actual
+      // Contributor Workspace so they can complete their registration profile.
+      if (redirectTimer !== null) window.clearTimeout(redirectTimer);
+      redirectTimer = window.setTimeout(
+        openContributorWorkspace,
+        WORKSPACE_REDIRECT_DELAY_MS
+      );
     }catch(error){
       console.error("[ALBUKHR CONTRIBUTOR ONBOARDING]", error);
       setStatus(error?.message || "Contributor onboarding failed.", "error");
