@@ -13,6 +13,7 @@
     status: "/api/core-stake-admission/status",
     reserve: "/api/core-stake-admission/reserve",
     uncertain: "/api/core-stake-admission/mark-uncertain",
+    release: "/api/core-stake-admission/reconcile-release",
   });
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const pendingRequestIds = new Map();
@@ -168,6 +169,23 @@
     return admission;
   }
 
+  async function reconcileVerifiedRelease(paymentId, admission) {
+    const id = clean(paymentId);
+    const admissionId = clean(admission?.admission_id);
+    if (!id || !UUID.test(admissionId)) return false;
+
+    const result = await api().post(ROUTES.release, {
+      payment_id: id,
+      admission_id: admissionId,
+    });
+    if (!result || clean(result.admission_id).toLowerCase() !== admissionId.toLowerCase() ||
+        clean(result.payment_id) !== id || clean(result.state).toLowerCase() !== "released" ||
+        clean(result.network).toLowerCase() !== "mainnet") {
+      fail("The server did not confirm release of the cancelled Core payment admission.");
+    }
+    return true;
+  }
+
   function installPiMetadataGuard() {
     const pi = window.Pi;
     if (!pi || typeof pi.createPayment !== "function") fail("Pi payment API is unavailable.");
@@ -198,6 +216,42 @@
         core_stake_admission_version: "v1",
       };
       const preparedPayment = { ...paymentData, metadata };
+      const guardedCallbacks = { ...(callbacks || {}) };
+      const originalOnCancel = callbacks?.onCancel;
+      const originalOnError = callbacks?.onError;
+
+      // Pi supplies the payment ID for cancellations. Ask the trusted API to
+      // verify Pi's server-side cancelled/failed status before releasing the
+      // admission. A failed/unknown API check leaves it uncertain (fail closed).
+      guardedCallbacks.onCancel = async function (paymentId) {
+        try {
+          await reconcileVerifiedRelease(paymentId, active);
+        } catch (error) {
+          console.warn("ALBUKHR Core admission cancellation reconciliation was not confirmed.", error);
+        }
+        if (typeof originalOnCancel === "function") {
+          return originalOnCancel.apply(this, arguments);
+        }
+      };
+
+      guardedCallbacks.onError = async function (error, payment) {
+        const paymentId = clean(payment?.identifier);
+        const paymentMetadata = payment?.metadata;
+        const matchesAdmission = paymentId && paymentMetadata &&
+          clean(paymentMetadata.core_stake_admission_id).toLowerCase() === active.admission_id.toLowerCase() &&
+          clean(paymentMetadata.network).toLowerCase() === "mainnet" &&
+          clean(paymentMetadata.action).toLowerCase() === "core_investment";
+        if (matchesAdmission) {
+          try {
+            await reconcileVerifiedRelease(paymentId, active);
+          } catch (reconciliationError) {
+            console.warn("ALBUKHR Core admission error reconciliation was not confirmed.", reconciliationError);
+          }
+        }
+        if (typeof originalOnError === "function") {
+          return originalOnError.apply(this, arguments);
+        }
+      };
 
       // Mark uncertain BEFORE invoking Pi SDK. If the browser disappears after
       // SDK dispatch, neither a timeout nor an onCancel callback proves that
@@ -222,7 +276,7 @@
 
       Promise.resolve()
         .then(markUncertain)
-        .then(() => originalPiCreatePayment.call(pi, preparedPayment, callbacks))
+        .then(() => originalPiCreatePayment.call(pi, preparedPayment, guardedCallbacks))
         .catch((error) => {
           if (typeof callbacks?.onError === "function") callbacks.onError(error);
           else console.error("ALBUKHR Core admission Pi dispatch failed:", error);
