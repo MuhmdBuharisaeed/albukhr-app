@@ -3,8 +3,9 @@
   "use strict";
   if(window.AlbukhrStaking) return;
 
-  // Legacy 60/430 remain readable; new governed offers may use 730/1095.
-  const DURATIONS=[30,60,90,180,365,430,730,1095];
+  // New Core offers only. Historical 60/430-day stakes remain readable through
+  // the transaction/history endpoints; they are not accepted for new stakes.
+  const DURATIONS=[30,90,180,365,730,1095];
   const TERMS_RPC="get_public_core_staking_terms_v2";
   let busy=false;
   const termsCache=new Map();
@@ -123,7 +124,7 @@
     if(!code) throw new Error("Authoritative project code is unavailable.");
     const a=Number(amount),d=Number(duration);
     if(!Number.isFinite(a)||a<=0) throw new Error("Stake amount must be greater than zero.");
-    if(!Number.isInteger(d)||!DURATIONS.includes(d)) throw new Error("Selected staking duration is not supported.");
+    if(!Number.isInteger(d)||!DURATIONS.includes(d)) throw new Error("Selected staking duration is not supported for a new Core stake.");
     const terms=await getStakingTerms(project);
     const term=terms.find(t=>t.duration_days===d);
     if(!term) throw new Error("Selected staking duration is not published for this project.");
