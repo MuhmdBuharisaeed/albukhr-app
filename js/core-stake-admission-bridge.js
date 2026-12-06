@@ -1,7 +1,7 @@
-/* ALBUKHR Core Stake Admission Bridge v1.
+/* ALBUKHR Core Stake Admission Bridge v1.1.
  * Loaded after js/staking-policy-acceptance.js on project.html.
- * The bridge is feature-gated by the trusted Mainnet API. With the feature
- * disabled, the existing Core and Internal payment flow remains unchanged.
+ * Reserves admission from the exact acceptance already recorded by the
+ * policy-acceptance wrapper. It never creates a second acceptance record.
  * No financial/admission state is written to browser storage.
  */
 (function (window) {
@@ -17,8 +17,11 @@
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const pendingRequestIds = new Map();
   let currentAdmission = null;
-  let originalAddStake = null;
+  let originalPiCreatePayment = null;
+  let guardedPiCreatePayment = null;
   let bridgeBusy = false;
+  let unregisterBeforeHook = null;
+  let unregisterAfterHook = null;
 
   function clean(value) {
     return String(value == null ? "" : value).trim();
@@ -123,6 +126,7 @@
     if (String(project.status || "").toLowerCase() !== "active") fail("Only ACTIVE Core Projects can receive new investments.");
     if (!window.Pi || typeof window.Pi.createPayment !== "function") fail("Pi payment API is unavailable. Open ALBUKHR in Pi Browser.");
     if (!window.AlbukhrPiAuth || typeof window.AlbukhrPiAuth.ensurePiAuth !== "function") fail("Pi authentication is unavailable.");
+    if (!acceptance || !clean(acceptance.acceptance_id)) fail("The exact recorded staking acceptance is unavailable.");
 
     const user = await window.AlbukhrPiAuth.ensurePiAuth();
     if (!user || !clean(user.pi_uid) || clean(user.network).toLowerCase() !== "mainnet") {
@@ -150,8 +154,7 @@
       policy_hash: acceptance.policy_hash,
     };
 
-    // The acceptance bridge already recorded explicit consent. The trusted API
-    // independently verifies the same acceptance/session before reserving.
+    // Uses the one acceptance just recorded by the existing policy wrapper.
     const response = await api().post(ROUTES.reserve, {
       project_code: expected.project_code,
       amount,
@@ -165,15 +168,21 @@
     return admission;
   }
 
-  function installPiMetadataGuard(admission) {
+  function installPiMetadataGuard() {
     const pi = window.Pi;
     if (!pi || typeof pi.createPayment !== "function") fail("Pi payment API is unavailable.");
-    const original = pi.createPayment;
+    if (guardedPiCreatePayment && pi.createPayment === guardedPiCreatePayment) return;
+    if (guardedPiCreatePayment && pi.createPayment !== guardedPiCreatePayment) {
+      // The policy acceptance module temporarily wraps this guard for each
+      // payment and restores it afterwards. Do not wrap the temporary layer.
+      if (typeof originalPiCreatePayment === "function") return;
+    }
 
-    pi.createPayment = function (paymentData, callbacks) {
+    originalPiCreatePayment = pi.createPayment;
+    guardedPiCreatePayment = function (paymentData, callbacks) {
       const active = currentAdmission;
-      if (!active || active.admission_id !== admission.admission_id) {
-        return original.apply(this, arguments);
+      if (!active || active.state === "released") {
+        return originalPiCreatePayment.apply(this, arguments);
       }
       if (Date.parse(active.expires_at) <= Date.now()) {
         const error = new Error("The Core admission expired before Pi payment creation. No payment was started.");
@@ -191,8 +200,8 @@
       const preparedPayment = { ...paymentData, metadata };
 
       // Mark uncertain BEFORE invoking Pi SDK. If the browser disappears after
-      // the SDK starts, neither a timeout nor an onCancel callback can prove
-      // that a Pi payment was not created. Never auto-release from this client.
+      // SDK dispatch, neither a timeout nor an onCancel callback proves that
+      // no Pi payment was created. The client never auto-releases admission.
       const markUncertain = async () => {
         if (active.state === "uncertain") return;
         const result = await api().post(ROUTES.uncertain, {
@@ -213,82 +222,70 @@
 
       Promise.resolve()
         .then(markUncertain)
-        .then(() => original.call(pi, preparedPayment, callbacks))
+        .then(() => originalPiCreatePayment.call(pi, preparedPayment, callbacks))
         .catch((error) => {
           if (typeof callbacks?.onError === "function") callbacks.onError(error);
           else console.error("ALBUKHR Core admission Pi dispatch failed:", error);
         });
       return undefined;
     };
-
-    return () => {
-      if (pi.createPayment !== original) pi.createPayment = original;
-    };
+    pi.createPayment = guardedPiCreatePayment;
   }
 
-  async function runAddStake(input) {
-    if (bridgeBusy) return { error: "Another investment is already being processed." };
-    const original = originalAddStake;
-    if (typeof original !== "function") return { error: "The existing staking method is unavailable." };
+  async function beforeStakeOperation(context) {
+    const input = context?.input || {};
+    const acceptance = context?.acceptance;
+    const project = await resolveProject(input);
+    const projectType = clean(project?.project_type).toLowerCase();
 
-    let project;
+    // This bridge is deliberately Core-only. Internal and External Projects
+    // continue through their existing flows without admission API requests.
+    if (projectType !== "core") return;
+    if (bridgeBusy) fail("Another Core investment is already being processed.");
+    bridgeBusy = true;
+
     try {
-      project = await resolveProject(input || {});
-      const projectType = clean(project?.project_type).toLowerCase();
-      if (projectType !== "core") {
-        if (projectType === "internal" || projectType === "external") return original.apply(this, arguments);
-        fail("The project type could not be verified. No Pi payment was started.");
-      }
-
       const status = await api().get(ROUTES.status);
       if (!status || status.success === false || clean(status.network).toLowerCase() !== "mainnet") {
         fail("Core admission status could not be verified. No Pi payment was started.");
       }
-      if (status.enabled !== true) return original.apply(this, arguments);
+      // Feature flag OFF preserves the prior, policy-accepted Core flow.
+      if (status.enabled !== true) return;
 
-      bridgeBusy = true;
-      const acceptanceBridge = window.AlbukhrStakingPolicyAcceptance;
-      if (!acceptanceBridge || typeof acceptanceBridge.recordAcceptance !== "function") {
-        fail("The exact staking policy acceptance bridge is unavailable.");
-      }
-      const acceptance = await acceptanceBridge.recordAcceptance(input || {});
-      const admission = await reserveCoreAdmission(input || {}, project, acceptance);
+      const admission = await reserveCoreAdmission(input, project, acceptance);
       currentAdmission = admission;
-      const restorePi = installPiMetadataGuard(admission);
-      try {
-        return await original.apply(this, arguments);
-      } finally {
-        restorePi();
-        currentAdmission = null;
-      }
+      installPiMetadataGuard();
     } catch (error) {
       currentAdmission = null;
-      return { error: error?.message || "Core investment admission failed. No Pi payment was started." };
-    } finally {
       bridgeBusy = false;
+      throw error;
     }
   }
 
+  function afterStakeOperation() {
+    currentAdmission = null;
+    bridgeBusy = false;
+  }
+
   function install() {
-    if (window.addStake && !window.addStake.__coreAdmissionWrapped) {
-      originalAddStake = window.addStake;
-      const wrapped = function (input) {
-        return runAddStake.call(this, input);
-      };
-      Object.defineProperty(wrapped, "__coreAdmissionWrapped", { value: true });
-      window.addStake = wrapped;
+    const acceptanceBridge = window.AlbukhrStakingPolicyAcceptance;
+    if (!acceptanceBridge || typeof acceptanceBridge.registerBeforeStakeOperation !== "function" ||
+        typeof acceptanceBridge.registerAfterStakeOperation !== "function") {
+      fail("The staking policy acceptance hook API is unavailable. Core admission was not installed.");
     }
+    if (unregisterBeforeHook || unregisterAfterHook) return;
+    unregisterBeforeHook = acceptanceBridge.registerBeforeStakeOperation(beforeStakeOperation);
+    unregisterAfterHook = acceptanceBridge.registerAfterStakeOperation(afterStakeOperation);
   }
 
   window.AlbukhrCoreStakeAdmissionBridge = Object.freeze({
     install,
     reserveCoreAdmission,
+    beforeStakeOperation,
+    afterStakeOperation,
   });
 
-  if (documentReady()) install();
-  else window.addEventListener?.("load", install, { once: true });
-
-  function documentReady() {
-    return !window.document || window.document.readyState !== "loading";
-  }
+  // This script is loaded immediately after the policy-acceptance script.
+  // Hook registration does not depend on DOM readiness.
+  install();
 })(window);
