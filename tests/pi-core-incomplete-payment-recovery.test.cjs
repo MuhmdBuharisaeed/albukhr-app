@@ -6,8 +6,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const authSource = fs.readFileSync(path.join(__dirname, "pi-auth-core.js"), "utf8");
-const bridgeSource = fs.readFileSync(path.join(__dirname, "core-stake-admission-bridge.js"), "utf8");
+const authSource = fs.readFileSync(path.join(__dirname, "..", "js", "core", "pi-auth-core.js"), "utf8");
+const bridgeSource = fs.readFileSync(path.join(__dirname, "..", "js", "core-stake-admission-bridge.js"), "utf8");
 
 const IDS = Object.freeze({
   admission: "40000000-0000-4000-8000-000000000004",
