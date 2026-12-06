@@ -1,5 +1,5 @@
 /* =========================================================
-   ALBUKHR PI AUTH CORE — MAINNET TRUSTED IDENTITY PATCH
+   ALBUKHR PI AUTH CORE — MAINNET IDENTITY + INCOMPLETE CORE PAYMENT RECOVERY v1.3
    File: js/core/pi-auth-core.js
 
    Purpose:
@@ -12,6 +12,7 @@
    - Prevent duplicate Pi SDK initialization and duplicate authentication.
    - Bound SDK, authentication, and trusted API waits with safe timeouts.
    - Require Pi Browser before starting Pi-authenticated operations.
+   - Recover incomplete Mainnet Core payments through the trusted API only.
 
    Dependencies:
    - Pi SDK
@@ -30,6 +31,12 @@
 
   const MAINNET = "mainnet";
   const MAINNET_IDENTITY_API = "https://albukhr-api.onrender.com/api/identity";
+  const MAINNET_CORE_API_BASE = "https://albukhr-api.onrender.com";
+  const CORE_INCOMPLETE_PAYMENT_ROUTES = Object.freeze({
+    approve: "/api/pi-payment-approve",
+    complete: "/api/pi-payment-complete",
+    release: "/api/core-stake-admission/reconcile-release"
+  });
   const PI_BROWSER_GUARD_PATH = "/js/core/pi-browser-access-guard.js?v=20261204-pi-browser-gate-v1";
   const PI_BROWSER_REQUIRED = "PI_BROWSER_REQUIRED";
 
@@ -37,6 +44,7 @@
   const PI_INIT_TIMEOUT_MS = 15000;
   const PI_AUTH_TIMEOUT_MS = 60000;
   const IDENTITY_API_TIMEOUT_MS = 20000;
+  const CORE_PAYMENT_RECOVERY_TIMEOUT_MS = 20000;
 
   let initialized = false;
   let piInitializationPromise = null;
@@ -45,6 +53,11 @@
   let authenticationPromise = null;
   let authenticationGeneration = 0;
   let piBrowserGuardPromise = null;
+
+  // PaymentDTOs are held in memory only until trusted server-side recovery succeeds.
+  // No payment state, identity, or token is written to browser storage.
+  const pendingCoreIncompletePayments = new Map();
+  const activeCoreRecoveryPromises = new Map();
 
   function dispatchAuthStage(stage, message) {
     try {
@@ -285,15 +298,183 @@
     );
   }
 
-  function onIncompletePaymentFound(payment) {
-    // Payment recovery remains handled by the existing payment workflow.
-    console.warn("ALBUKHR incomplete Pi payment found.", payment);
-  }
-
   function normalizeText(value) {
     if (value === null || value === undefined) return null;
     const result = String(value).trim();
     return result || null;
+  }
+
+  function isMainnetCoreAdmissionPayment(payment) {
+    const metadata = payment?.metadata;
+    return Boolean(
+      payment && typeof payment === "object" && !Array.isArray(payment) &&
+      metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+      normalizeText(metadata.network)?.toLowerCase() === MAINNET &&
+      normalizeText(metadata.action)?.toLowerCase() === "core_investment"
+    );
+  }
+
+  async function postMainnetCoreRecovery(path, body) {
+    requireMainnet();
+    const token = normalizeText(accessToken);
+    if (!authenticatedUser || !token) throw new Error("Verified Mainnet Pi authentication is required for incomplete Core payment recovery.");
+
+    const response = await fetchWithTimeout(`${MAINNET_CORE_API_BASE}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "Content-Type": "application/json"
+      },
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      body: JSON.stringify(body || {})
+    }, CORE_PAYMENT_RECOVERY_TIMEOUT_MS, "ALBUKHR_CORE_PAYMENT_RECOVERY_TIMEOUT");
+
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload || payload.success !== true || !payload.data) {
+      throw new Error(normalizeText(payload?.error) || `Mainnet Core payment recovery failed (${response.status}).`);
+    }
+    return payload.data;
+  }
+
+  function validateCoreIncompletePayment(payment) {
+    if (!isMainnetCoreAdmissionPayment(payment)) {
+      throw new Error("This is not a Mainnet Core investment payment.");
+    }
+    const metadata = payment.metadata;
+    const paymentId = normalizeText(payment.identifier);
+    const admissionId = normalizeText(metadata.core_stake_admission_id);
+    const projectCode = normalizeText(metadata.project_code);
+    const termVersionId = normalizeText(metadata.term_version_id);
+    const acceptanceId = normalizeText(metadata.acceptance_id);
+    const duration = Number(metadata.duration ?? metadata.duration_days);
+    const amount = Number(payment.amount);
+    const txid = normalizeText(payment.transaction?.txid);
+
+    if (!paymentId || paymentId.length > 200) throw new Error("Incomplete Core payment has no valid Pi payment ID.");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(admissionId || "")) {
+      throw new Error("Incomplete Core payment has no valid admission ID. It cannot be settled automatically.");
+    }
+    if (!projectCode || projectCode.length > 100) throw new Error("Incomplete Core payment has no valid project code.");
+    if (!termVersionId || !acceptanceId) throw new Error("Incomplete Core payment is missing its accepted term/consent references.");
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000_000) throw new Error("Incomplete Core payment amount is invalid.");
+    if (!Number.isInteger(duration) || duration <= 0) throw new Error("Incomplete Core payment duration is invalid.");
+    if (String(payment.network || "").toLowerCase() !== "pi network" || String(payment.direction || "").toLowerCase() !== "user_to_app") {
+      throw new Error("Incomplete Core payment is not a Mainnet user-to-app Pi payment.");
+    }
+    if (payment.status?.cancelled === true || payment.status?.user_cancelled === true || payment.status?.failed === true) {
+      return { paymentId, admissionId, cancelled: true };
+    }
+    if (!txid) throw new Error("The incomplete Mainnet Core payment has no blockchain transaction ID yet. Recovery remains pending.");
+
+    // Normally Pi invokes this callback while developer_completed is false.
+    // If a previous API attempt completed Pi but did not return a confirmed
+    // ALBUKHR stake result, retry the same trusted completion route so the
+    // backend can verify the completed PaymentDTO and finish settlement.
+    return { paymentId, admissionId, projectCode, termVersionId, acceptanceId, amount, duration, txid, cancelled: false };
+  }
+
+  async function recoverOneCoreIncompletePayment(payment) {
+    const details = validateCoreIncompletePayment(payment);
+    if (normalizeText(payment.user_uid) !== normalizeText(authenticatedUser?.pi_uid)) {
+      throw new Error("Incomplete Core payment belongs to a different authenticated Pi identity.");
+    }
+
+    if (details.cancelled) {
+      const released = await postMainnetCoreRecovery(CORE_INCOMPLETE_PAYMENT_ROUTES.release, {
+        payment_id: details.paymentId,
+        admission_id: details.admissionId
+      });
+      if (normalizeText(released.admission_id)?.toLowerCase() !== details.admissionId.toLowerCase() ||
+          normalizeText(released.payment_id) !== details.paymentId ||
+          normalizeText(released.state)?.toLowerCase() !== "released" ||
+          normalizeText(released.network)?.toLowerCase() !== MAINNET) {
+        throw new Error("Trusted API did not confirm release of the cancelled Core payment admission.");
+      }
+      return { payment_id: details.paymentId, state: "released" };
+    }
+
+    // Only minimal identifiers are sent. The API re-fetches the PaymentDTO
+    // from Pi and validates identity, project, consent, admission, and amount.
+    await postMainnetCoreRecovery(CORE_INCOMPLETE_PAYMENT_ROUTES.approve, {
+      payment_id: details.paymentId,
+      project_code: details.projectCode,
+      amount: details.amount,
+      duration: details.duration,
+      term_version_id: details.termVersionId,
+      acceptance_id: details.acceptanceId
+    });
+
+    const completion = await postMainnetCoreRecovery(CORE_INCOMPLETE_PAYMENT_ROUTES.complete, {
+      payment_id: details.paymentId,
+      txid: details.txid,
+      project_code: details.projectCode,
+      amount: details.amount,
+      duration: details.duration,
+      term_version_id: details.termVersionId,
+      acceptance_id: details.acceptanceId
+    });
+
+    if (!completion.completion || completion.completion.status?.developer_completed !== true || !completion.stake) {
+      throw new Error("Pi completion or ALBUKHR Core stake settlement was not confirmed. Recovery remains pending.");
+    }
+
+    return { payment_id: details.paymentId, state: "settled", stake: completion.stake };
+  }
+
+  async function retryPendingCoreIncompletePayments() {
+    if (!authenticatedUser || !accessToken) return 0;
+    requireMainnet();
+    let recovered = 0;
+
+    for (const [paymentId, payment] of Array.from(pendingCoreIncompletePayments.entries())) {
+      // Keep a different pioneer's in-memory item untouched until that Pioneer
+      // authenticates. Never send one user's payment under another user's token.
+      if (normalizeText(payment.user_uid) !== normalizeText(authenticatedUser.pi_uid)) continue;
+
+      let active = activeCoreRecoveryPromises.get(paymentId);
+      if (!active) {
+        active = recoverOneCoreIncompletePayment(payment);
+        activeCoreRecoveryPromises.set(paymentId, active);
+      }
+      try {
+        await active;
+        pendingCoreIncompletePayments.delete(paymentId);
+        recovered += 1;
+      } finally {
+        if (activeCoreRecoveryPromises.get(paymentId) === active) {
+          activeCoreRecoveryPromises.delete(paymentId);
+        }
+      }
+    }
+    return recovered;
+  }
+
+  function onIncompletePaymentFound(payment) {
+    if (!isMainnetCoreAdmissionPayment(payment)) {
+      // Preserve existing behavior for non-Core, External, Internal, and Testnet payments.
+      console.warn("ALBUKHR incomplete non-Core Pi payment found; existing workflow remains responsible.", payment);
+      return;
+    }
+
+    const paymentId = normalizeText(payment.identifier);
+    if (!paymentId) {
+      console.warn("ALBUKHR incomplete Core payment was not queued because it has no Pi payment ID.");
+      return;
+    }
+
+    // Keep the DTO only in memory. The server will independently fetch and verify it.
+    pendingCoreIncompletePayments.set(paymentId, payment);
+    if (authenticatedUser && accessToken && getNetwork() === MAINNET) {
+      retryPendingCoreIncompletePayments().catch(function (error) {
+        console.warn("ALBUKHR Core incomplete payment recovery remains pending.", {
+          payment_id: paymentId,
+          message: error?.message || String(error)
+        });
+      });
+    }
   }
 
   function normalizePiUser(authResult) {
@@ -469,6 +650,15 @@
         detail: { user: authenticatedUser }
       }));
 
+      // The Pi SDK can report an incomplete payment during authentication,
+      // before the access token and trusted ALBUKHR identity are available.
+      // Retry after identity verification, without blocking normal sign-in UI.
+      retryPendingCoreIncompletePayments().catch(function (error) {
+        console.warn("ALBUKHR Core incomplete payment recovery remains pending after sign-in.", {
+          message: error?.message || String(error)
+        });
+      });
+
       return authenticatedUser;
     } catch (error) {
       if (generation === authenticationGeneration) {
@@ -621,7 +811,8 @@
     getAccessToken,
     getNetwork,
     getEnvironmentInfo,
-    getAuthSnapshot
+    getAuthSnapshot,
+    retryPendingCoreIncompletePayments
   });
 
   window.AlbukhrPiAuth = AlbukhrPiAuth;
