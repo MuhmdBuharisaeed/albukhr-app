@@ -28,6 +28,13 @@
   let consentCheckbox = null;
   let reviewStatus = null;
 
+  // Additive hooks let trusted pre-payment controls (such as Core admission)
+  // run after this module records the user's single acceptance and before the
+  // existing Pi metadata/fetch context is installed. Existing callers remain
+  // unchanged when no hooks are registered.
+  const beforeStakeOperationHooks = new Set();
+  const afterStakeOperationHooks = new Set();
+
   const $ = (id) => document.getElementById(id);
   const clean = (value) => String(value == null ? "" : value).trim();
 
@@ -35,6 +42,28 @@
     const error = new Error(message);
     error.code = "STAKING_POLICY_ACCEPTANCE_REQUIRED";
     throw error;
+  }
+
+  function registerHook(collection, callback, name) {
+    if (typeof callback !== "function") {
+      throw new TypeError(`${name} callback must be a function.`);
+    }
+    collection.add(callback);
+    return () => collection.delete(callback);
+  }
+
+  async function runHooks(collection, context) {
+    for (const callback of [...collection]) {
+      await callback(context);
+    }
+  }
+
+  function registerBeforeStakeOperation(callback) {
+    return registerHook(beforeStakeOperationHooks, callback, "Before-stake");
+  }
+
+  function registerAfterStakeOperation(callback) {
+    return registerHook(afterStakeOperationHooks, callback, "After-stake");
   }
 
   function makeIdempotencyKey() {
@@ -295,7 +324,20 @@
     const original = owner[key];
     const wrapped = async function (input = {}) {
       const acceptance = await recordAcceptance(input);
-      return withAcceptanceContext(acceptance, () => original.call(this, input));
+      const hookContext = Object.freeze({ input, acceptance });
+      try {
+        // Hooks execute in order: admission reservation first, then the
+        // existing Pi SDK metadata/fetch acceptance context and stake flow.
+        await runHooks(beforeStakeOperationHooks, hookContext);
+        return await withAcceptanceContext(acceptance, () => original.call(this, input));
+      } finally {
+        // A failed reservation must also release only this page's in-memory
+        // bridge lock. Hooks are cleanup-only here; never mask the stake result.
+        for (const callback of [...afterStakeOperationHooks]) {
+          try { await callback(hookContext); }
+          catch (error) { console.error("ALBUKHR after-stake cleanup hook failed:", error); }
+        }
+      }
     };
     Object.defineProperty(wrapped, "__stakingAcceptanceWrapped", { value: true });
     owner[key] = wrapped;
@@ -344,6 +386,8 @@
   window.AlbukhrStakingPolicyAcceptance = Object.freeze({
     renderSelectedOffer,
     recordAcceptance,
+    registerBeforeStakeOperation,
+    registerAfterStakeOperation,
     install
   });
 
