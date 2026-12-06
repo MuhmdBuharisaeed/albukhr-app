@@ -134,6 +134,13 @@
       fail("A verified Mainnet Pi identity is required. No Pi payment was started.");
     }
 
+    // Do not start a second Core payment while this Pioneer has an earlier
+    // incomplete Core Mainnet payment. The Auth Core retries server-side
+    // approval/completion from its in-memory Pi PaymentDTO queue first.
+    if (typeof window.AlbukhrPiAuth.retryPendingCoreIncompletePayments === "function") {
+      await window.AlbukhrPiAuth.retryPendingCoreIncompletePayments();
+    }
+
     const amount = amountNumber(input.amount);
     const duration = Number(input.duration);
     if (!Number.isInteger(duration) || duration <= 0) fail("The selected Core duration is invalid.");
