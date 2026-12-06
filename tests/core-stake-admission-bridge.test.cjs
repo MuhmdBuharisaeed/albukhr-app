@@ -26,10 +26,11 @@ const IDS = Object.freeze({
 const TERM_HASH = "a".repeat(64);
 const POLICY_HASH = "b".repeat(64);
 
-function createHarness({ enabled = true, projectType = "core", corruptReservation = false } = {}) {
+function createHarness({ enabled = true, projectType = "core", corruptReservation = false, simulateCancel = false, simulateErrorWithPayment = false } = {}) {
   const events = [];
   let sdkPayload = null;
   let acceptanceCount = 0;
+  let releasePayload = null;
   const beforeHooks = new Set();
   const afterHooks = new Set();
   const acceptance = {
@@ -76,6 +77,15 @@ function createHarness({ enabled = true, projectType = "core", corruptReservatio
         assert.equal(payload.acceptance_id, IDS.acceptance);
         return { admission_id: IDS.admission, state: "uncertain", network: "mainnet" };
       }
+      if (pathname === "/api/core-stake-admission/reconcile-release") {
+        releasePayload = payload;
+        return {
+          admission_id: payload.admission_id,
+          payment_id: payload.payment_id,
+          state: "released",
+          network: "mainnet",
+        };
+      }
       throw new Error(`Unexpected API route ${pathname}`);
     },
   };
@@ -84,7 +94,16 @@ function createHarness({ enabled = true, projectType = "core", corruptReservatio
     createPayment(paymentData, callbacks) {
       events.push("PI.createPayment");
       sdkPayload = paymentData;
-      Promise.resolve().then(() => callbacks.onReadyForServerCompletion("pi-payment-001", "pi-tx-001"));
+      if (simulateCancel) {
+        Promise.resolve().then(() => callbacks.onCancel("pi-payment-cancelled-001"));
+      } else if (simulateErrorWithPayment) {
+        Promise.resolve().then(() => callbacks.onError(new Error("Pi payment failed."), {
+          identifier: "pi-payment-failed-001",
+          metadata: paymentData.metadata,
+        }));
+      } else {
+        Promise.resolve().then(() => callbacks.onReadyForServerCompletion("pi-payment-001", "pi-tx-001"));
+      }
       return undefined;
     },
   };
@@ -124,6 +143,9 @@ function createHarness({ enabled = true, projectType = "core", corruptReservatio
       }, {
         onReadyForServerCompletion(paymentId, txid) {
           resolve({ success: true, paymentId, txid });
+        },
+        onCancel(paymentId) {
+          reject(new Error(`Pi payment cancelled: ${paymentId}`));
         },
         onError: reject,
       });
@@ -199,6 +221,7 @@ function createHarness({ enabled = true, projectType = "core", corruptReservatio
     events,
     get sdkPayload() { return sdkPayload; },
     get acceptanceCount() { return acceptanceCount; },
+    get releasePayload() { return releasePayload; },
   };
 }
 
@@ -219,6 +242,27 @@ test("Core flow uses one acceptance ID for reservation and Pi metadata", async (
   const uncertainIndex = h.events.indexOf("POST /api/core-stake-admission/mark-uncertain");
   const piIndex = h.events.indexOf("PI.createPayment");
   assert.ok(reserveIndex >= 0 && uncertainIndex > reserveIndex && piIndex > uncertainIndex);
+});
+
+test("Pi cancellation is reconciled by payment ID before the Core operation finishes", async () => {
+  const h = createHarness({ enabled: true, projectType: "core", simulateCancel: true });
+  await assert.rejects(
+    h.window.addStake({ project: "Azman", amount: 12.5, duration: 90 }),
+    /Pi payment cancelled: pi-payment-cancelled-001/
+  );
+  assert.equal(h.releasePayload.payment_id, "pi-payment-cancelled-001");
+  assert.equal(h.releasePayload.admission_id, IDS.admission);
+  assert.ok(h.events.indexOf("POST /api/core-stake-admission/reconcile-release") > h.events.indexOf("PI.createPayment"));
+});
+
+test("Pi error with a matching Mainnet Core PaymentDTO is reconciled", async () => {
+  const h = createHarness({ enabled: true, projectType: "core", simulateErrorWithPayment: true });
+  await assert.rejects(
+    h.window.addStake({ project: "Azman", amount: 12.5, duration: 90 }),
+    /Pi payment failed/
+  );
+  assert.equal(h.releasePayload.payment_id, "pi-payment-failed-001");
+  assert.equal(h.releasePayload.admission_id, IDS.admission);
 });
 
 test("feature flag off preserves the prior policy-accepted staking flow", async () => {
@@ -265,7 +309,7 @@ test("project.html loads admission bridge after the existing policy-acceptance s
   const staking = projectHtml.indexOf('src="js/staking.js');
   const internal = projectHtml.indexOf('src="js/internal-staking.js');
   const policy = projectHtml.indexOf('src="js/staking-policy-acceptance.js');
-  const admission = projectHtml.indexOf('src="js/core-stake-admission-bridge.js?v=2"');
+  const admission = projectHtml.indexOf('src="js/core-stake-admission-bridge.js?v=3"');
   assert.ok(staking >= 0 && internal > staking && policy > internal && admission > policy);
 });
 
@@ -276,5 +320,6 @@ test("App admission bridge has no browser financial-state storage dependency", (
   assert.doesNotMatch(bridgeSource, /recordAcceptance\s*\(/);
   assert.doesNotMatch(bridgeSource, /window\.addStake\s*=/);
   assert.match(projectHtml, /staking-policy-acceptance\.js\?v=2/);
-  assert.match(projectHtml, /core-stake-admission-bridge\.js\?v=2/);
+  assert.match(bridgeSource, /reconcile-release/);
+  assert.match(projectHtml, /core-stake-admission-bridge\.js\?v=3/);
 });
