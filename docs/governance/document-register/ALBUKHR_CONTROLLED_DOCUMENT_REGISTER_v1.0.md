@@ -5,6 +5,7 @@ Prepared / effective: 8 December 2026
 Owner: ALBUKHR Document Control
 1. Register purpose
 This is the authoritative index for the ALBUKHR governance document family in this package. It records the document owner, class, version, approval status, effective date and implementation status. A signed policy is not evidence that its technical controls have been deployed or passed testing.
+Package integrity: File hashes are listed in the repository package SHA-256 manifest. The original signature image is an existing repository asset linked from each approval record.
 2. Approved governance documents in this package
 Document ID
 Path
@@ -41,7 +42,7 @@ document-register/ALBUKHR_CONTROLLED_DOCUMENT_REGISTER_v1.0.md
 1.0
 Founder approved
 8 Dec 2026
-Register becomes operational after repository adoption
+Governance register is in force on publication; technical controls remain separately unverified
 ALB-GOV-REL-001
 implementation-control/ALBUKHR_GOVERNANCE_RELEASE_AND_ACCEPTANCE_PLAN_v1.0.md
 1.0
