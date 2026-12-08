@@ -281,7 +281,7 @@ The controlled document register is the single index of current versions. A docu
 20. Approval record
 Policy adoption decision: Approved by the Founder/Super Admin on 8 December 2026. No additional internal signature is required for adoption of this governance standard under the approving authority stated in the signed record below.
 Operational assurance: Finance/Treasury, Risk/Compliance and Engineering/Security must still provide the evidence assigned to their controls before the corresponding financial or technical capability can be released. These are readiness and assurance requirements, not additional signatures needed to adopt this internal policy.
-Approval outcome: Founder approved for internal governance control. Effective date: 8 December 2026. Approved file hash: See PACKAGE_MANIFEST_SHA256.txt.
+Approval outcome: Founder approved for internal governance control. Effective date: 8 December 2026. Approved file hash: See the package SHA-256 manifest.
 21. References
 ALB-FIN-GOV-SPEC-001 — Approved Global Financial Governance and Financial Integrity Standard v1.0, 25 November 2026.
 ALBUKHR_PROJECT_MARKET_ACTIVATION_STANDARD_V1.md — controlled design draft; reference only pending approval.
