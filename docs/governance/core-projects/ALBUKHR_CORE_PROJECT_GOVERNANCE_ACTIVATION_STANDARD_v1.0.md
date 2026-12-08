@@ -394,7 +394,7 @@ no unsupported payment rail or unapproved policy assumption is represented as op
 14. Approval record
 Policy adoption decision: Approved by the Founder/Super Admin on 8 December 2026. No additional internal signature is required for adoption of this Core governance standard under the approving authority stated in the signed record below.
 Operational assurance: Finance/Treasury, Risk/Compliance and Engineering/Security must still provide verifiable evidence for reserve calculations, custody, accounting, security, RPC enforcement and acceptance tests before the corresponding capabilities can be released. The Founder approval does not deem these controls passed.
-Final activation authority: active Super Admin with required AAL2/MFA and server-side validation, using the approved final activation contract. Approval outcome: Founder approved for internal governance control. Effective date: 8 December 2026. Approved file hash: See PACKAGE_MANIFEST_SHA256.txt.
+Final activation authority: active Super Admin with required AAL2/MFA and server-side validation, using the approved final activation contract. Approval outcome: Founder approved for internal governance control. Effective date: 8 December 2026. Approved file hash: See the package SHA-256 manifest.
 15. References
 ALB-FIN-GOV-SPEC-001 — Approved Global Financial Governance and Financial Integrity Standard v1.0, 25 November 2026.
 albukhr-admin/core-project-preparation-guide.html — current Core Project Preparation Guide (eleven required sections and preparation/review workflow).
