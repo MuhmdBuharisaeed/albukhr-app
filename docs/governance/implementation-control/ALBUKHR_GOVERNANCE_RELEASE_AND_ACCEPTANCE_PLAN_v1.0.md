@@ -55,7 +55,7 @@ The approved Global Financial Governance Standard v1.0 remains the financial pol
 WLR must be separate, eligible, settled and verified. The approved risk-class parameters are Low 15% base / 20% stress / 5% buffer; Medium 20% / 30% / 7.5%; High 30% / 40% / 10%. Final minimum WLR is max(outstanding principal × base %, eligible withdrawal exposure × stress %) × (1 + safety buffer %). New staking requires 100% of the final minimum WLR. Recovery to 75% is a review threshold, not automatic reopening. No project may infer a new formula, risk class or exposure rule from a draft.
 The exact Pi amount quantum/rounding and a fully approved RR initial prefunding rule must be resolved with evidence before any financial engine can be accepted. Do not assume decimal precision. Do not treat the v1.1 candidate as effective.
 4. Release gates
-Gate A — Documentation: all package files present; Markdown links/paths reviewed; no contradictory status labels; signature source exact; SHA-256 manifest matches.
+Gate A — Documentation: all package files present; Markdown links/paths reviewed; no contradictory status labels; signature source exact; the repository SHA-256 manifest matches.
 Gate B — Policy: all normative rules trace to approved v1.0 or explicit Founder-approved governance decisions; candidate-only financial changes remain excluded.
 Gate C — Technical: source audit, DB/RLS/RPC audit, network isolation, role checks, storage controls, reserve calculations, ledger reconciliation, idempotency and concurrency evidence. No code changes are implied by this documentation package.
 Gate D — Safety/regression: synthetic test fixtures only; no live financial mutations; Core, Internal and External regressions pass; Dock Navigation and Testnet Registry Sync unchanged.
