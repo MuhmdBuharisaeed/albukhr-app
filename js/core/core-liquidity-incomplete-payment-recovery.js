@@ -1,5 +1,5 @@
-/* ALBUKHR Mainnet Core Liquidity incomplete-payment recovery v1.
- * Additive bridge loaded after Pi Auth Core on project.html.
+/* ALBUKHR Mainnet Core Liquidity incomplete-payment recovery v1.1.
+ * Additive bridge loaded after Pi Auth Core and ALBUKHR API Core.
  * It captures only Mainnet Core `add_liquidity` DTOs and uses trusted API routes.
  * Pi PaymentDTOs remain memory-only. Internal, External and Testnet flows are untouched.
  */
@@ -25,6 +25,10 @@
     return String(value == null ? "" : value).trim();
   }
 
+  function authCore() {
+    return window.AlbukhrPiAuth || null;
+  }
+
   function isMainnetCoreLiquidityPayment(payment) {
     const metadata = payment?.metadata;
     return Boolean(
@@ -42,8 +46,9 @@
     if (!client || typeof client.post !== "function") {
       throw new Error("Trusted ALBUKHR Mainnet API is unavailable for Core liquidity recovery.");
     }
-    const auth = window.AlbukhrPiAuth;
-    if (!auth || typeof auth.getNetwork !== "function" || auth.getNetwork() !== MAINNET ||
+    const auth = authCore();
+    if (!auth || typeof auth.getNetwork !== "function" ||
+        clean(auth.getNetwork()).toLowerCase() !== MAINNET ||
         typeof auth.getAccessToken !== "function" || !auth.getAccessToken()) {
       throw new Error("Verified Mainnet Pi authentication is required for Core liquidity recovery.");
     }
@@ -51,7 +56,7 @@
   }
 
   function currentPiUid() {
-    const auth = window.AlbukhrPiAuth;
+    const auth = authCore();
     const user = typeof auth?.getCurrentUser === "function" ? auth.getCurrentUser() : null;
     return clean(user?.pi_uid);
   }
@@ -84,27 +89,25 @@
     const txid = clean(payment.transaction?.txid);
     const transactionVerified = status.transaction_verified === true || payment.transaction?.verified === true;
     const cancelled = status.cancelled === true || status.user_cancelled === true;
+    if (status.failed === true && !cancelled) {
+      throw new Error("Pi reports a failed payment without a confirmed cancellation. Manual reconciliation is required.");
+    }
     if (cancelled && (status.developer_completed === true || transactionVerified || txid)) {
       throw new Error("Pi reports cancellation together with transaction evidence; manual reconciliation is required.");
     }
 
-    return Object.freeze({
-      paymentId,
-      projectCode,
-      piUid,
-      amount,
-      txid,
-      transactionVerified,
-      cancelled
-    });
+    return Object.freeze({ paymentId, projectCode, piUid, amount, txid, transactionVerified, cancelled });
   }
 
   function assertCancellation(result, details) {
     if (!result || typeof result !== "object" || Array.isArray(result) ||
+        result.success !== true ||
         clean(result.network).toLowerCase() !== MAINNET ||
         clean(result.payment_id) !== details.paymentId ||
         !["cancelled", "not_bound"].includes(clean(result.state).toLowerCase()) ||
-        result.verified_pi_cancellation !== true || result.accounting_effect !== "none") {
+        result.verified_pi_cancellation !== true ||
+        result.accounting_effect !== "none" ||
+        result.stake_created !== false) {
       throw new Error("The trusted API did not confirm Core liquidity payment cancellation.");
     }
     return result;
@@ -127,20 +130,20 @@
       return { payment_id: details.paymentId, state: result.state };
     }
 
-    // Approval is idempotent. The trusted server re-fetches the Pi PaymentDTO
-    // and verifies payer, project, amount, receiver and immutable wallet binding.
+    // The trusted server re-fetches Pi's DTO and verifies payer, project,
+    // amount, recipient, readiness and the immutable receiving-wallet binding.
     const approval = await api().post(ROUTES.approve, {
       payment_id: details.paymentId,
       project_code: details.projectCode,
       amount: details.amount
     });
     if (!approval || clean(approval.payment_id) !== details.paymentId ||
-        clean(approval.project_code).toUpperCase() !== details.projectCode) {
-      throw new Error("Trusted Core liquidity payment approval could not be confirmed.");
+        clean(approval.project_code).toUpperCase() !== details.projectCode ||
+        !["bound", "settled"].includes(clean(approval.receiving_wallet_binding).toLowerCase())) {
+      throw new Error("Trusted Core liquidity payment approval or immutable binding could not be confirmed.");
     }
 
     if (!details.txid || !details.transactionVerified) {
-      // Leave the item queued. A later Pi authentication callback can retry it.
       throw new Error("Pi has not yet supplied a verified transaction ID. Core liquidity recovery remains pending.");
     }
 
@@ -169,12 +172,16 @@
   }
 
   async function retryPending() {
-    const auth = window.AlbukhrPiAuth;
-    if (!auth || typeof auth.getNetwork !== "function" || auth.getNetwork() !== MAINNET || !currentPiUid()) return 0;
+    const auth = authCore();
+    if (!auth || typeof auth.getNetwork !== "function" ||
+        clean(auth.getNetwork()).toLowerCase() !== MAINNET ||
+        typeof auth.getAccessToken !== "function" || !auth.getAccessToken() ||
+        !currentPiUid()) return 0;
 
     let recovered = 0;
     for (const [paymentId, payment] of Array.from(pending.entries())) {
       if (clean(payment.user_uid) !== currentPiUid()) continue;
+
       let task = active.get(paymentId);
       if (!task) {
         task = recoverOne(payment);
@@ -196,18 +203,37 @@
     return recovered;
   }
 
-  function captureIncompletePayment(payment) {
-    if (!isMainnetCoreLiquidityPayment(payment)) return;
-    const paymentId = clean(payment.identifier);
-    if (!paymentId) {
-      console.warn("Core liquidity incomplete payment was not queued because its Pi payment ID is missing.");
+  function retryIfAuthenticated() {
+    const auth = authCore();
+    if (!auth || typeof auth.getNetwork !== "function" ||
+        clean(auth.getNetwork()).toLowerCase() !== MAINNET ||
+        typeof auth.getAccessToken !== "function" || !auth.getAccessToken() || !currentPiUid()) {
       return;
     }
-    // Store only in page memory. Never persist PaymentDTOs or tokens in browser storage.
+    retryPending().catch(error => console.warn("Core liquidity recovery retry failed:", error));
+  }
+
+  function captureIncompletePayment(payment) {
+    if (!isMainnetCoreLiquidityPayment(payment)) return false;
+    const paymentId = clean(payment.identifier);
+    if (!paymentId || paymentId.length > 200) {
+      console.warn("Core liquidity incomplete payment was not queued because its Pi payment ID is missing or invalid.");
+      return false;
+    }
+    // DTOs are memory-only; never persist payment data or tokens in browser storage.
     pending.set(paymentId, payment);
+    // Pi may invoke the incomplete callback after auth-success. Retry here as
+    // well as on the auth-success event so late callbacks are not stranded.
+    retryIfAuthenticated();
+    return true;
   }
 
   function installPiAuthenticateHook() {
+    const auth = authCore();
+    // Do not wrap the shared Pi SDK on Testnet or before the environment is known.
+    if (!auth || typeof auth.getNetwork !== "function" ||
+        clean(auth.getNetwork()).toLowerCase() !== MAINNET) return false;
+
     const pi = window.Pi;
     if (!pi || typeof pi.authenticate !== "function") return false;
     if (wrappedPiAuthenticate && pi.authenticate === wrappedPiAuthenticate) return true;
@@ -215,12 +241,16 @@
     originalPiAuthenticate = pi.authenticate;
     wrappedPiAuthenticate = function (scopes, onIncompletePaymentFound) {
       const callback = function (payment) {
-        try {
-          if (typeof onIncompletePaymentFound === "function") {
-            onIncompletePaymentFound.apply(this, arguments);
-          }
-        } finally {
+        // Core Liquidity has its own safe recovery path. Do not pass its DTO to
+        // Pi Auth Core's core_investment-only callback (which treats it as an
+        // unrelated payment and logs the complete DTO). All other payment
+        // categories retain the original callback unchanged.
+        if (isMainnetCoreLiquidityPayment(payment)) {
           captureIncompletePayment(payment);
+          return;
+        }
+        if (typeof onIncompletePaymentFound === "function") {
+          return onIncompletePaymentFound.apply(this, arguments);
         }
       };
       return originalPiAuthenticate.call(this, scopes, callback);
@@ -230,13 +260,14 @@
     return pi.authenticate === wrappedPiAuthenticate;
   }
 
-  if (!installPiAuthenticateHook()) {
-    console.warn("ALBUKHR Core liquidity recovery could not attach to the Pi SDK authentication callback.");
+  const auth = authCore();
+  const isMainnet = Boolean(auth && typeof auth.getNetwork === "function" &&
+    clean(auth.getNetwork()).toLowerCase() === MAINNET);
+  if (isMainnet && !installPiAuthenticateHook()) {
+    console.warn("ALBUKHR Core liquidity recovery could not attach to the Mainnet Pi SDK authentication callback.");
   }
 
-  window.addEventListener("albukhr:auth-success", function () {
-    retryPending().catch(error => console.warn("Core liquidity recovery retry failed:", error));
-  });
+  window.addEventListener("albukhr:auth-success", retryIfAuthenticated);
 
   window.AlbukhrCoreLiquidityPaymentRecovery = Object.freeze({
     retryPending,
