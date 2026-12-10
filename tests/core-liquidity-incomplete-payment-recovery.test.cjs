@@ -6,10 +6,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
+const ROOT = path.resolve(__dirname, "..");
 const source = fs.readFileSync(
-  path.join(__dirname, "..", "js", "core", "core-liquidity-incomplete-payment-recovery.js"),
+  path.join(ROOT, "js", "core", "core-liquidity-incomplete-payment-recovery.js"),
   "utf8"
 );
+const projectHtml = fs.readFileSync(path.join(ROOT, "project.html"), "utf8");
 
 function dto(overrides = {}) {
   return {
@@ -37,9 +39,14 @@ function dto(overrides = {}) {
   };
 }
 
-function harness(payment) {
+function harness(payment, network = "mainnet") {
   const calls = [];
   const listeners = new Map();
+  const auth = {
+    getNetwork: () => network,
+    getAccessToken: () => "memory-only-token",
+    getCurrentUser: () => ({ pi_uid: "pi-mainnet-user-001" })
+  };
   const window = {
     Pi: {
       async authenticate(scopes, onIncompletePaymentFound) {
@@ -47,16 +54,17 @@ function harness(payment) {
         return { accessToken: "memory-only-token", user: { uid: "pi-mainnet-user-001" } };
       }
     },
-    AlbukhrPiAuth: {
-      getNetwork: () => "mainnet",
-      getAccessToken: () => "memory-only-token",
-      getCurrentUser: () => ({ pi_uid: "pi-mainnet-user-001" })
-    },
+    AlbukhrPiAuth: auth,
     AlbukhrApi: {
       async post(route, body) {
         calls.push({ route, body });
         if (route === "/api/core-liquidity-approve") {
-          return { payment_id: body.payment_id, project_code: body.project_code, amount: body.amount };
+          return {
+            payment_id: body.payment_id,
+            project_code: body.project_code,
+            amount: body.amount,
+            receiving_wallet_binding: "bound"
+          };
         }
         if (route === "/api/core-liquidity-complete") {
           return {
@@ -77,26 +85,25 @@ function harness(payment) {
             payment_id: body.payment_id,
             state: "cancelled",
             verified_pi_cancellation: true,
-            accounting_effect: "none"
+            accounting_effect: "none",
+            stake_created: false
           };
         }
         throw new Error(`Unexpected route: ${route}`);
       }
     },
-    addEventListener(type, callback) {
-      listeners.set(type, callback);
-    }
+    addEventListener(type, callback) { listeners.set(type, callback); }
   };
   const sandbox = { window, console: { warn() {}, error() {} }, Promise, Map, Object, Array, String, Number, Boolean, Error };
   vm.runInNewContext(source, sandbox, { filename: "core-liquidity-incomplete-payment-recovery.js" });
-  return { window, calls, listeners };
+  return { window, calls, listeners, auth };
 }
 
-test("captures only the Mainnet Core add_liquidity DTO and preserves the existing Pi auth callback", async () => {
+test("captures only Mainnet Core add_liquidity and does not pass it to the core_investment callback", async () => {
   const h = harness(dto());
   let originalCallbackCalled = false;
   await h.window.Pi.authenticate(["username"], () => { originalCallbackCalled = true; });
-  assert.equal(originalCallbackCalled, true);
+  assert.equal(originalCallbackCalled, false);
   assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 1);
   await h.window.AlbukhrCoreLiquidityPaymentRecovery.retryPending();
   assert.deepEqual(h.calls.map(call => call.route), [
@@ -107,7 +114,17 @@ test("captures only the Mainnet Core add_liquidity DTO and preserves the existin
   assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
 });
 
-test("cancelled Mainnet Core liquidity payment is reconciled by the trusted API only", async () => {
+test("preserves the original Pi Auth callback for every non-Core-Liquidity payment", async () => {
+  const other = dto({ metadata: { network: "mainnet", action: "core_investment", project_type: "core" } });
+  const h = harness(other);
+  let originalCallbackCalled = false;
+  await h.window.Pi.authenticate(["username"], () => { originalCallbackCalled = true; });
+  assert.equal(originalCallbackCalled, true);
+  assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
+  assert.equal(h.calls.length, 0);
+});
+
+test("confirmed cancellation is reconciled through the trusted cancellation API only", async () => {
   const cancelled = dto({
     status: { developer_approved: true, transaction_verified: false, developer_completed: false, cancelled: true, user_cancelled: false },
     transaction: null
@@ -120,7 +137,7 @@ test("cancelled Mainnet Core liquidity payment is reconciled by the trusted API 
   assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
 });
 
-test("payment without a verified transaction ID remains queued after idempotent approval", async () => {
+test("an incomplete payment without a verified transaction ID remains queued after idempotent approval", async () => {
   const incomplete = dto({
     status: { developer_approved: true, transaction_verified: false, developer_completed: false, cancelled: false, user_cancelled: false },
     transaction: null
@@ -132,7 +149,19 @@ test("payment without a verified transaction ID remains queued after idempotent 
   assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 1);
 });
 
-test("does not capture Internal, External, Testnet or non-Core payment DTOs", async () => {
+test("failed but not cancelled DTOs are not sent into the approval route", async () => {
+  const failed = dto({
+    status: { developer_approved: false, transaction_verified: false, developer_completed: false, cancelled: false, user_cancelled: false, failed: true },
+    transaction: null
+  });
+  const h = harness(failed);
+  await h.window.Pi.authenticate(["username"], () => {});
+  await h.window.AlbukhrCoreLiquidityPaymentRecovery.retryPending();
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 1);
+});
+
+test("does not intercept Internal, External, Testnet or unrelated Core payment callbacks", async () => {
   const fixtures = [
     dto({ metadata: { network: "mainnet", action: "add_liquidity", project_type: "internal", project_code: "INT-1", engine: "CORE_LIQUIDITY_V1" } }),
     dto({ metadata: { network: "mainnet", action: "external_project_funding", project_type: "external", project_code: "EXT-1", engine: "CORE_LIQUIDITY_V1" } }),
@@ -141,15 +170,46 @@ test("does not capture Internal, External, Testnet or non-Core payment DTOs", as
   ];
   for (const fixture of fixtures) {
     const h = harness(fixture);
-    await h.window.Pi.authenticate(["username"], () => {});
+    let originalCallbackCalled = false;
+    await h.window.Pi.authenticate(["username"], () => { originalCallbackCalled = true; });
+    assert.equal(originalCallbackCalled, true);
     assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
   }
 });
 
-test("recovery is bound to the authenticated Pioneer and uses no browser storage", () => {
+test("does not wrap Pi.authenticate when the current environment is Testnet", () => {
+  const original = async function authenticate() { return true; };
+  const testnetWindow = {
+    Pi: { authenticate: original },
+    AlbukhrPiAuth: {
+      getNetwork: () => "testnet",
+      getAccessToken: () => null,
+      getCurrentUser: () => null
+    },
+    AlbukhrApi: { async post() { throw new Error("Testnet must not call this client."); } },
+    addEventListener() {}
+  };
+  vm.runInNewContext(source, {
+    window: testnetWindow,
+    console: { warn() {}, error() {} },
+    Promise, Map, Object, Array, String, Number, Boolean, Error
+  });
+  assert.equal(testnetWindow.Pi.authenticate, original);
+  assert.equal(testnetWindow.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
+});
+
+test("recovery is Pioneer-bound and stores PaymentDTOs only in memory", () => {
   assert.match(source, /currentPiUid\(\)/);
   assert.match(source, /payment\.user_uid/);
   assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/);
   assert.match(source, /AlbukhrApi/);
-  assert.match(source, /getAccessToken/); // The shared API Core owns Authorization headers.
+  assert.match(source, /getAccessToken/);
+});
+
+test("project page loads API and recovery bridge before the page auth guard", () => {
+  const authIndex = projectHtml.indexOf('src="js/core/pi-auth-core.js');
+  const apiIndex = projectHtml.indexOf('src="js/core/albukhr-api-core.js');
+  const recoveryIndex = projectHtml.indexOf('src="js/core/core-liquidity-incomplete-payment-recovery.js');
+  const guardIndex = projectHtml.indexOf('src="js/core/page-auth-guard.js');
+  assert.ok(authIndex >= 0 && apiIndex > authIndex && recoveryIndex > apiIndex && guardIndex > recoveryIndex);
 });
