@@ -1,7 +1,13 @@
-/* ALBUKHR Mainnet Core Liquidity incomplete-payment recovery v1.1.
+/* ALBUKHR Mainnet Core Liquidity incomplete-payment recovery v1.2.
  * Additive bridge loaded after Pi Auth Core and ALBUKHR API Core.
  * It captures only Mainnet Core `add_liquidity` DTOs and uses trusted API routes.
  * Pi PaymentDTOs remain memory-only. Internal, External and Testnet flows are untouched.
+ *
+ * IMPORTANT API CONTRACT:
+ * AlbukhrApi.post() returns the server response's `data` payload (not the
+ * outer { success, network, data } envelope). Mainnet is enforced by the API
+ * client before every request and again by the server routes. Therefore the
+ * unwrapped payload must not be required to repeat the outer `network` field.
  */
 (function (window) {
   "use strict";
@@ -100,9 +106,12 @@
   }
 
   function assertCancellation(result, details) {
+    // AlbukhrApi.post() unwraps response.data. The server-side cancellation
+    // route is Mainnet-only, while api() verifies the current Mainnet session
+    // and token before sending the request. The inner RPC payload has no
+    // requirement to duplicate the outer response's `network` property.
     if (!result || typeof result !== "object" || Array.isArray(result) ||
         result.success !== true ||
-        clean(result.network).toLowerCase() !== MAINNET ||
         clean(result.payment_id) !== details.paymentId ||
         !["cancelled", "not_bound"].includes(clean(result.state).toLowerCase()) ||
         result.verified_pi_cancellation !== true ||
@@ -157,7 +166,11 @@
     const settlement = completion?.settlement;
     const accountingEffect = completion?.accounting_effect || settlement?.accounting_effect;
     const stakeCreated = completion?.stake_created ?? settlement?.stake_created;
-    if (!completion || clean(completion.network).toLowerCase() !== MAINNET ||
+
+    // Do not inspect completion.network here: AlbukhrApi.post() deliberately
+    // returns only the inner `data` object. Mainnet is enforced at the API
+    // client boundary and by the Mainnet-only backend route itself.
+    if (!completion ||
         clean(completion.payment_id) !== details.paymentId ||
         clean(completion.project_code).toUpperCase() !== details.projectCode ||
         clean(completion.receiving_wallet_binding).toLowerCase() !== "settled" ||
