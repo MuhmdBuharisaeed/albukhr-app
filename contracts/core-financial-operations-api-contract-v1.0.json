@@ -1,0 +1,148 @@
+{
+  "contract": "ALBUKHR_CORE_FINANCIAL_OPERATIONS",
+  "version": "1.0",
+  "status": "architecture_frozen_implementation_not_released",
+  "network": "mainnet",
+  "asset": "PI",
+  "core_scope": {
+    "project_type": "core",
+    "core_slot_min": 1,
+    "core_slot_max": 7,
+    "canonical_identity": ["project_id", "project_code", "core_slot", "network"]
+  },
+  "existing_routes": [
+    {
+      "method": "GET",
+      "path": "/api/core-liquidity-workspace?project_code={project_code}",
+      "status": "existing_feature_gated",
+      "auth": "Pi bearer token verified server-side",
+      "purpose": "Core liquidity preflight, treasury target/gap, readiness snapshot and active global receiver alignment",
+      "mutates_financial_state": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/core-liquidity-history?project_code={project_code}",
+      "status": "existing_feature_gated",
+      "auth": "Pi bearer token verified server-side",
+      "purpose": "Read Core liquidity payment and project treasury transaction history",
+      "mutates_financial_state": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/core-liquidity-approve",
+      "status": "existing_feature_gated",
+      "auth": "Pi bearer token verified server-side",
+      "body": ["project_code", "payment_id", "amount"],
+      "purpose": "Verify U2A DTO, bind payment to immutable receiving-wallet registry version/readiness snapshot, and request Pi server approval"
+    },
+    {
+      "method": "POST",
+      "path": "/api/core-liquidity-complete",
+      "status": "existing_feature_gated",
+      "auth": "Pi bearer token verified server-side",
+      "body": ["project_code", "payment_id", "amount", "txid"],
+      "purpose": "Re-fetch/verify Pi payment completion and atomically settle Core liquidity-only credit"
+    },
+    {
+      "method": "POST",
+      "path": "/api/core-liquidity-cancel",
+      "status": "existing_feature_gated",
+      "auth": "Pi bearer token verified server-side",
+      "body": ["project_code", "payment_id", "amount"],
+      "purpose": "Verify authoritative Pi cancellation and cancel only a non-settled immutable binding"
+    },
+    {
+      "method": "GET",
+      "path": "/api/my-withdrawals?network=mainnet",
+      "status": "existing_general_mainnet_route_not_core_filtered",
+      "auth": "Pi bearer token verified server-side",
+      "purpose": "Read signed-in Pioneer withdrawal history"
+    },
+    {
+      "method": "POST",
+      "path": "/api/withdrawal-request",
+      "status": "existing_general_mainnet_route",
+      "auth": "Pi bearer token verified server-side",
+      "body": ["stake_id", "withdrawal_type", "requested_amount"],
+      "purpose": "Create a stake-linked capital/reward withdrawal request; database applies active fee policy and remaining-balance reservations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/a2u/reconcile-inspect",
+      "status": "existing_admin_read_only",
+      "auth": "Supabase Admin JWT with AAL2 and active Finance/Super Admin",
+      "body": ["withdrawal_request_id"],
+      "purpose": "Read-only Pi evidence inspection with audit event; never sends or marks a payout paid"
+    }
+  ],
+  "proposed_routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/core-financial-workspace?project_id={project_id}",
+      "auth": "Supabase Admin JWT with AAL2; scoped Core Admin RPC",
+      "purpose": "Read-only per-project Core financial workspace"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/core-withdrawals?project_id={project_id}",
+      "auth": "Supabase Admin JWT with AAL2; Core Slots 1-7 only",
+      "purpose": "Core-only pending/approved investor withdrawal queue"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/core-withdrawals/{withdrawal_id}/review",
+      "auth": "Supabase Admin JWT with AAL2; Core-only review guard",
+      "body": ["decision", "reason"],
+      "purpose": "Approve/reject Core request only; approval does not execute payment"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/core-disbursements?project_id={project_id}",
+      "auth": "Supabase Admin JWT with AAL2",
+      "purpose": "Read-only custody-backed Treasury disbursement queue and readiness"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/core-disbursements",
+      "auth": "Supabase Admin JWT with AAL2 and policy-approved requester role",
+      "body": ["project_id", "custody_account_id", "amount", "purpose_code", "budget_reference", "beneficiary_reference", "reason", "idempotency_key"],
+      "purpose": "Create disbursement request only; no transfer"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/core-disbursements/{request_id}/review",
+      "auth": "Independent AAL2 checker role",
+      "body": ["decision", "reason", "authority_reference"],
+      "purpose": "Maker-checker review only; no transfer"
+    }
+  ],
+  "existing_database_contracts": [
+    "public.settle_project_liquidity_payment(uuid,text,text,numeric,text,text,text,uuid,jsonb)",
+    "albukhr_security.get_core_treasury_configuration_workspace_v1()",
+    "albukhr_security.configure_core_project_treasury_from_registry_v1(uuid,numeric,text)",
+    "albukhr_security.get_withdrawal_review_queue() [Mainnet-wide, not Core filtered]",
+    "albukhr_security.review_withdrawal_request(uuid,text,text)",
+    "public.create_my_withdrawal_request(text,text,uuid,text,numeric) [service_role only]",
+    "public.claim_a2u_withdrawal_payout_v2(uuid) [service_role only]",
+    "public.record_a2u_withdrawal_payout_progress_v2(uuid,uuid,text,text,boolean,boolean) [service_role only]",
+    "public.finalize_a2u_withdrawal_payout_v2(uuid,uuid,text,text) [service_role only]"
+  ],
+  "proposed_database_contracts": [
+    "albukhr_security.get_core_withdrawal_review_queue_v1(uuid)",
+    "albukhr_security.review_core_withdrawal_request_v1(uuid,text,text)",
+    "albukhr_security.get_core_treasury_disbursement_workspace_v1(uuid)",
+    "albukhr_security.create_core_treasury_disbursement_request_v1(uuid,uuid,numeric,text,text,text,text,text)",
+    "albukhr_security.review_core_treasury_disbursement_request_v1(uuid,text,text,text)",
+    "albukhr_security.reserve_core_treasury_disbursement_funds_v1(uuid)",
+    "albukhr_security.finalize_core_treasury_disbursement_v1(uuid,text,uuid,text)",
+    "albukhr_security.reconcile_core_treasury_disbursement_v1(uuid,uuid,text)"
+  ],
+  "release_gates": {
+    "CORE_LIQUIDITY_U2A_ENABLED": false,
+    "MAINNET_A2U_ENABLED": false,
+    "TREASURY_DISBURSEMENT_EXECUTION_ENABLED": false,
+    "allow_overfunding": false,
+    "custody_reserve_required_for_withdrawal_payout": true,
+    "maker_checker_required_for_treasury_disbursement": true
+  }
+}
