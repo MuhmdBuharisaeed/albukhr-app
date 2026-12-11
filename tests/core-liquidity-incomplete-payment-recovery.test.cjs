@@ -11,6 +11,10 @@ const source = fs.readFileSync(
   path.join(ROOT, "js", "core", "core-liquidity-incomplete-payment-recovery.js"),
   "utf8"
 );
+const apiCoreSource = fs.readFileSync(
+  path.join(ROOT, "js", "core", "albukhr-api-core.js"),
+  "utf8"
+);
 const projectHtml = fs.readFileSync(path.join(ROOT, "project.html"), "utf8");
 
 function dto(overrides = {}) {
@@ -67,8 +71,9 @@ function harness(payment, network = "mainnet") {
           };
         }
         if (route === "/api/core-liquidity-complete") {
+          // Exact shape returned by AlbukhrApi.post(): the inner response.data
+          // payload. The outer `{ network: "mainnet" }` envelope is stripped.
           return {
-            network: "mainnet",
             payment_id: body.payment_id,
             project_code: body.project_code,
             receiving_wallet_binding: "settled",
@@ -79,10 +84,11 @@ function harness(payment, network = "mainnet") {
           };
         }
         if (route === "/api/core-liquidity-cancel") {
+          // Exact unwrapped cancellation payload; network is in the outer API envelope.
           return {
             success: true,
-            network: "mainnet",
             payment_id: body.payment_id,
+            project_code: body.project_code,
             state: "cancelled",
             verified_pi_cancellation: true,
             accounting_effect: "none",
@@ -111,6 +117,14 @@ test("captures only Mainnet Core add_liquidity and does not pass it to the core_
     "/api/core-liquidity-complete"
   ]);
   assert.equal(h.calls[1].body.txid, "pi-mainnet-tx-001");
+  assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
+});
+
+test("accepts the API client's unwrapped completion payload without a duplicate network field", async () => {
+  const h = harness(dto());
+  const result = await h.window.AlbukhrCoreLiquidityPaymentRecovery.recoverOne(dto());
+  assert.equal(result.payment_id, "pi-core-liquidity-001");
+  assert.equal(result.state, "settled");
   assert.equal(h.window.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
 });
 
@@ -196,6 +210,23 @@ test("does not wrap Pi.authenticate when the current environment is Testnet", ()
   });
   assert.equal(testnetWindow.Pi.authenticate, original);
   assert.equal(testnetWindow.AlbukhrCoreLiquidityPaymentRecovery.pendingCount(), 0);
+});
+
+test("refuses recovery API calls when authentication is on Testnet", async () => {
+  const h = harness(null, "testnet");
+  await assert.rejects(
+    h.window.AlbukhrCoreLiquidityPaymentRecovery.recoverOne(dto()),
+    /different authenticated Pioneer|Verified Mainnet Pi authentication is required/
+  );
+  assert.equal(h.calls.length, 0);
+});
+
+test("API Core strips the outer envelope but rejects Testnet before sending Mainnet API requests", () => {
+  assert.match(apiCoreSource, /return data\?\.data;/);
+  assert.match(apiCoreSource, /String\(network \|\| ""\)\.toLowerCase\(\) !== "mainnet"/);
+  assert.match(source, /clean\(auth\.getNetwork\(\)\)\.toLowerCase\(\) !== MAINNET/);
+  assert.doesNotMatch(source, /clean\(completion\.network/);
+  assert.doesNotMatch(source, /clean\(result\.network/);
 });
 
 test("recovery is Pioneer-bound and stores PaymentDTOs only in memory", () => {
